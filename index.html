@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Star Skip · Astra Arcade</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0a0921;color:#fff9ec;font:bold 16px 'Courier New',monospace;user-select:none}
+main{position:relative;height:100dvh;min-height:320px;overflow:hidden;touch-action:manipulation}
+canvas{width:100%;height:100%;image-rendering:pixelated}
+header,section{position:absolute;display:flex;align-items:center}
+header{inset:4% 4% auto;gap:12px;letter-spacing:1px}
+strong{margin-right:auto;font-size:clamp(14px,2vw,21px)}
+svg{width:23px;height:23px;fill:currentColor;vertical-align:middle}
+strong svg{color:#65fbea;width:30px;height:30px}
+button{cursor:pointer;color:inherit;font:inherit;background:#141238;border:2px solid #686291;padding:9px;border-radius:8px}
+button:hover{filter:brightness(1.25)}
+button:focus-visible{outline:3px solid white;outline-offset:5px}
+section{inset:51% 0 auto;flex-direction:column;text-align:center;text-shadow:0 2px 2px #151039;font-size:clamp(14px,2.2vmin,21px);gap:2vh}
+#start{background:#79ffdc;border:3px solid #161337;box-shadow:inset 0 -5px #32baac,0 4px #161337;color:#141336;padding:1em 2em 1.15em;font-weight:900;letter-spacing:1px}
+small{color:#eee9ff}
+#score{color:#79ffdc}
+[hidden]{display:none}
+@media(max-width:560px){header{gap:6px}header button{padding:7px}#best{font-size:12px}section{top:49%}}
+@media(max-height:460px){#start{padding:10px 26px 14px}section{top:48%}}
+</style>
+<main>
+<canvas aria-label="Two flight lanes through an asteroid field"></canvas>
+<header>
+<strong><svg viewBox="0 0 20 20"><path d="M8 2h4v4h3v3h3v7h-4v-3H6v3H2V9h3V6h3zM8 8v3h4V8z" fill-rule="evenodd"/></svg> <span id="brand">Astra Arcade</span><span id="score" hidden></span></strong>
+<span id="best"></span>
+<button id="sound" aria-label="Mute sound"><svg viewBox="0 0 24 24"><path d="M2 9h4l6-5v16l-6-5H2z"/><path id="waves" fill="none" stroke="currentColor" stroke-width="2" d="M15 8q4 4 0 8M18 5q7 7 0 14"/></svg></button>
+<button id="pause" aria-label="Pause" hidden>Ⅱ</button>
+</header>
+<section aria-live="polite">
+<div id="message">Switch lanes. Dodge asteroids.</div>
+<button id="start">▶ START GAME</button>
+<small>Space or tap to switch lanes</small>
+</section>
+</main>
+<script>
+const $ = s => document.querySelector(s)
+const canvas = $('canvas'), ctx = canvas.getContext('2d')
+const menu = $('section'), pause = $('#pause'), score = $('#score')
+let mode='ready', lane=1, points=0, best=0, rocks=[], distance=0, next=0
+let w,h,sky,audio,muted=false
+try { best=Number(localStorage.starSkipBest)||0 } catch {}
+function stats(){
+  $('#best').textContent='Best '+best
+  score.textContent='Score '+points
+}
+stats()
+function beep(freq,length=.09){
+  if(muted || !window.AudioContext) return
+  audio ??= new AudioContext()
+  const osc=audio.createOscillator(), gain=audio.createGain()
+  osc.type='triangle'
+  osc.frequency.value=freq
+  gain.gain.value=.14
+  gain.gain.exponentialRampToValueAtTime(.001,audio.currentTime+length)
+  osc.connect(gain).connect(audio.destination)
+  osc.start()
+  osc.stop(audio.currentTime+length)
+}
+function box(x,y,a,b,color){
+  ctx.fillStyle=color
+  ctx.fillRect(Math.round(x),Math.round(y),a,b)
+}
+function resize(){
+  const scale=Math.min(canvas.clientWidth/260,canvas.clientHeight/280)
+  w=canvas.width=Math.round(canvas.clientWidth/scale)
+  h=canvas.height=Math.round(canvas.clientHeight/scale)
+  const gradient=ctx.createLinearGradient(0,0,0,h)
+  ;['#080923','#191447','#453082','#ed6999','#ffb47e'].forEach((c,i)=>gradient.addColorStop(i/4,c))
+  box(0,0,w,h,gradient)
+  for(let i=0;i<w*h/480;i++){
+    const x=Math.random()*w,y=Math.random()*h*.78
+    if(i%16===0){
+      box(x-2,y,5,1,'#c7aaff88')
+      box(x,y-2,1,5,'#c7aaff88')
+    }
+    box(x,y,1,1,i%3?'#ab9ee0':'#fff4df')
+  }
+  // A banded moon and its tilted rings.
+  const r=Math.round(Math.min(w,h)*.083), mx=w*.81,my=h*(w<=400?.72:.66)
+  function ring(front){
+    for(let i=0;i<500;i++){
+      const t=i*Math.PI/500+front*Math.PI,x=r*1.8*Math.cos(t)
+      box(mx+x,my-x*.36-r*.24*Math.sin(t),2,2,'#ffceaa')
+    }
+  }
+  ring(0)
+  for(let y=-r;y<=r;y++){
+    const a=Math.round(Math.sqrt(r*r-y*y))
+    box(mx-a,my+y,2*a,1,['#ffe5aa','#ffb889','#ff927f','#f67689','#cc5d9a','#984493'][Math.floor((y+r)*2.9/r)])
+  }
+  ring(1)
+  for(let j=0;j<3;j++){
+    let level=0
+    for(let x=0;x<w;x++){
+      if(x%2===0) level=level*.92+Math.random()*3-1.5
+      const y=h*(.82+j*.066+.045*Math.sin(x*.04+j*8)+.025*Math.cos(x*.091+j))+level
+      box(x,y,1,h,['#753b87','#392567','#141432'][j])
+      if(j<2) box(x,y,1,2,j?'#563180':'#a74f92')
+    }
+  }
+  sky=ctx.getImageData(0,0,w,h)
+}
+resize()
+window.onresize=()=>{resize();draw()}
+const letters={
+ S:[31,16,16,31,1,1,31],T:[31,4,4,4,4,4,4],A:[14,17,17,31,17,17,17],
+ R:[30,17,17,30,20,18,17],K:[17,18,20,24,20,18,17],I:[31,4,4,4,4,4,31],
+ P:[30,17,17,30,16,16,16],U:[17,17,17,17,17,17,14],E:[31,16,16,30,16,16,31],
+ C:[15,16,16,16,16,16,15],H:[17,17,17,31,17,17,17]
+}
+function title(word){
+  const size=Math.floor(Math.min(w*.82/51,h*.023))
+  const left=(w-(word.length*6-1)*size)/2,top=h*.324-size*3.5
+  for(const layer of [2,1,0]){
+    Array.from(word).forEach((letter,i)=>letters[letter]?.forEach((bits,y)=>{
+      for(let x=0;x<5;x++) if(bits & (16>>x)){
+        const color=layer===2?'#130e37':layer?'#b54182':y<4?'#fff9df':'#ffcf99'
+        const pad=layer===2?2:0
+        box(left+(i*6+x)*size-pad,top+(y+layer*.58)*size-pad,size+pad*2,size+pad*2,color)
+      }
+    }))
+  }
+}
+const ship=['    ww','    wpp','     wpp',' ppwwwwwwww',' wwbbbwwccbw','  wpppwwbbwww',' wwbbbbwwwwwww',' ppwwwwwwww','     wpp','    wpp','    ww']
+const rock=['    ooooo','  ooyyyyyo',' oyypppppyo',' oypprrppppo','oypprrrrpppo','oyppprrppprro','opppppppprrro','opprrppppprro',' oprrrpprrro',' orrpprrrrro','  orrrrrroo','    ooooo']
+const colors={w:'#fff4cf',b:'#252050',c:'#51ffee',p:'#ff647c',r:'#973c65',o:'#441c4a',y:'#ffb874'}
+function sprite(rows,x,y,s){
+  rows.forEach((row,j)=>Array.from(row).forEach((v,i)=>{
+    if(v!==' ') box(x+(i-7)*s,y+(j-5)*s,s,s,colors[v])
+  }))
+}
+function rocket(x,y,s){
+  box(x-14*s,y-s,9*s,3*s,'#36c6d6')
+  box(x-18*s,y,12*s,s,'#adffed')
+  sprite(ship,x,y,s)
+}
+function draw(){
+  ctx.putImageData(sky,0,0)
+  if(mode!=='play'){
+    title(mode==='ready'?'STAR SKIP':mode==='paused'?'PAUSE':'CRASH')
+    if(w>400){
+      rocket(w*.175,h*.555,3)
+      sprite(rock,w*.91,h*.2,2)
+    } else rocket(w*.5,h*.43,2)
+    return
+  }
+  const lanes=[h*.37,h*.63]
+  for(const y of lanes) for(let x=-(distance%14);x<w;x+=14) box(x,y,6,1,'#ffffff55')
+  for(const a of rocks) sprite(rock,a.x*w,lanes[a.lane],2)
+  rocket(w*.19,lanes[lane],2)
+}
+function show(state){
+  mode=state
+  menu.hidden=state==='play'
+  pause.hidden=state!=='play'
+  $('#brand').hidden=state!=='ready'
+  score.hidden=state==='ready'
+  if(state==='paused'||state==='over'){
+    $('#message').textContent=state==='paused'?'Flight paused':'You dodged '+points+' asteroid'+(points===1?'':'s')+'.'
+    $('#start').textContent=state==='paused'?'▶ RESUME':'▶ TRY AGAIN'
+  }
+  draw()
+}
+function action(){
+  if(mode==='play'){
+    lane=1-lane
+    beep(lane?360:540)
+    return
+  }
+  if(mode!=='paused'){
+    points=0
+    lane=1
+    rocks=[]
+    next=0
+    stats()
+  }
+  beep(700)
+  show('play')
+}
+function togglePause(){
+  if(mode==='play') show('paused')
+  else if(mode==='paused') action()
+}
+$('#start').onclick=action
+canvas.onpointerdown=action
+pause.onclick=togglePause
+$('#sound').onclick=()=>{
+  muted=!muted
+  $('#sound').ariaLabel=muted?'Enable sound':'Mute sound'
+  $('#waves').setAttribute('d',muted?'M15 9l6 6m0-6l-6 6':'M15 8q4 4 0 8M18 5q7 7 0 14')
+  beep(600)
+}
+window.onkeydown=e=>{
+  if(e.code==='Space'||e.code==='KeyP'||e.code==='Escape'){
+    e.preventDefault()
+    if(!e.repeat) e.code==='Space'?action():togglePause()
+  }
+}
+window.onblur=()=>{if(mode==='play') show('paused')}
+function update(dt){
+  const speed=Math.min(.82,.39+points*.013)
+  distance+=speed*w*dt
+  next-=speed*dt
+  if(next<=0){
+    rocks.push({x:1.06,lane:points===0&&!rocks.length?1:Math.floor(Math.random()*2)})
+    next+=.52
+  }
+  for(const a of rocks){
+    a.x-=dt*speed
+    const dx=(a.x-.19)*w
+    if(a.lane===lane && Math.abs(dx)<21){
+      beep(90,.45)
+      show('over')
+      return
+    }
+    if(!a.passed && dx < -24){
+      a.passed=true
+      points++
+      if(points>best){
+        best=points
+        try {localStorage.starSkipBest=best} catch {}
+      }
+      stats()
+      beep(940,.06)
+    }
+  }
+  if(rocks[0]?.x<-.06) rocks.shift()
+}
+let last=0
+function frame(time){
+  if(mode==='play') update(Math.min(.04,(time-last)/1000))
+  if(mode==='play') draw()
+  last=time
+  requestAnimationFrame(frame)
+}
+draw()
+if(location.hash==='#test'){
+  muted=true
+  action()
+  action()
+  for(let i=0;i<160;i++) update(1/60)
+  console.assert(points===1 && mode==='play','First dodge')
+  lane=rocks.find(a=>!a.passed).lane
+  for(let i=0;i<90 && mode==='play';i++) update(1/60)
+  console.assert(mode==='over','Collision')
+  action()
+  console.assert(points===0 && mode==='play','Restart')
+  show('paused')
+}
+requestAnimationFrame(frame)
+</script>
+</html>
